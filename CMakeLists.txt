@@ -122,6 +122,7 @@ add_custom_command(
     OUTPUT "${PG_GEN_COMMON}/kwlist_d.h"
     COMMAND "${PERL_EXECUTABLE}" -I "${PG_SRC}/src/tools"
             "${PG_SRC}/src/tools/gen_keywordlist.pl"
+            --extern
             --output "${PG_GEN_COMMON}"
             "${PG_SRC}/src/include/parser/kwlist.h"
     DEPENDS "${PG_SRC}/src/tools/gen_keywordlist.pl"
