@@ -421,8 +421,10 @@ target_link_libraries(libpq
         pgcommon_shlib
         pgport_shlib
         OpenSSL::SSL
-        OpenSSL::Crypto
-        $<$<STREQUAL:${CMAKE_SYSTEM_NAME},Windows>:pg_win_syslibs>)
+        OpenSSL::Crypto)
+if(WIN32)
+    target_link_libraries(libpq PUBLIC pg_win_syslibs)
+endif()
 add_dependencies(libpq pg_generated_headers)
 
 # Debug libs get a _d suffix (libpq_d.lib etc.) so the Debug (/MDd) and
