@@ -16,7 +16,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-project(postgres_libpq_win LANGUAGES C)
+project(postgres_libpq LANGUAGES C)
 
 ###############
 # ASI default settings
@@ -36,8 +36,11 @@ if(CMAKE_GENERATOR STREQUAL "Ninja Multi-Config")
     set(CMAKE_DEFAULT_BUILD_TYPE "Release" CACHE STRING "build.ninja default configuration")
 endif()
 
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")
-    message(FATAL_ERROR "postgres_libpq_win targets Windows only (CMAKE_SYSTEM_NAME=${CMAKE_SYSTEM_NAME})")
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    message(FATAL_ERROR "postgres_libpq targets Windows and Darwin only (CMAKE_SYSTEM_NAME=${CMAKE_SYSTEM_NAME})")
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    message(FATAL_ERROR "postgres_libpq Darwin support is arm64-only (CMAKE_SYSTEM_PROCESSOR=${CMAKE_SYSTEM_PROCESSOR})")
 endif()
 
 set(PG_SRC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -88,13 +91,21 @@ target_link_libraries(pg_win_syslibs INTERFACE
 # ---------------------------------------------------------------------------
 file(MAKE_DIRECTORY "${PG_GEN_INC}/utils" "${PG_GEN_COMMON}")
 
-configure_file("${PG_SRC}/cmake/pg_config.h.in" "${PG_GEN_INC}/pg_config.h" @ONLY)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    # Checked-in values configure would probe on macOS (LP64); see the header.
+    configure_file("${PG_SRC}/cmake/darwin/pg_config.h" "${PG_GEN_INC}/pg_config.h" @ONLY)
+    set(PG_INT64_TYPE "long int")
+    configure_file("${PG_SRC}/cmake/pg_config_ext.h.in" "${PG_GEN_INC}/pg_config_ext.h" @ONLY)
+    configure_file("${PG_SRC}/src/include/port/darwin.h" "${PG_GEN_INC}/pg_config_os.h" COPYONLY)
+else()
+    configure_file("${PG_SRC}/cmake/pg_config.h.in" "${PG_GEN_INC}/pg_config.h" @ONLY)
 
-set(PG_INT64_TYPE "long long int")
-configure_file("${PG_SRC}/cmake/pg_config_ext.h.in" "${PG_GEN_INC}/pg_config_ext.h" @ONLY)
+    set(PG_INT64_TYPE "long long int")
+    configure_file("${PG_SRC}/cmake/pg_config_ext.h.in" "${PG_GEN_INC}/pg_config_ext.h" @ONLY)
 
-# pg_config_os.h is src/include/port/win32.h, copied as meson does.
-configure_file("${PG_SRC}/src/include/port/win32.h" "${PG_GEN_INC}/pg_config_os.h" COPYONLY)
+    # pg_config_os.h is src/include/port/win32.h, copied as meson does.
+    configure_file("${PG_SRC}/src/include/port/win32.h" "${PG_GEN_INC}/pg_config_os.h" COPYONLY)
+endif()
 
 set(PG_PATH_BIN "${CMAKE_INSTALL_PREFIX}/bin")
 set(PG_PATH_SHARE "${CMAKE_INSTALL_PREFIX}/share")
@@ -181,20 +192,26 @@ add_custom_target(pg_generated_headers
 # ---------------------------------------------------------------------------
 # Shared compile settings (meson: frontend_*_code and cppflags for MSVC)
 # ---------------------------------------------------------------------------
-set(PG_FE_INCLUDE_DIRS
-    "${PG_SRC}/src/include"
-    "${PG_SRC}/src/include/port/win32"
-    "${PG_SRC}/src/include/port/win32_msvc"
-    "${PG_GEN_INC}")
-
-set(PG_FE_DEFINES
-    FRONTEND
-    WIN32
-    WINDOWS
-    __WINDOWS__
-    __WIN32__
-    _CRT_SECURE_NO_DEPRECATE
-    _CRT_NONSTDC_NO_DEPRECATE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(PG_FE_INCLUDE_DIRS
+        "${PG_SRC}/src/include"
+        "${PG_GEN_INC}")
+    set(PG_FE_DEFINES FRONTEND)
+else()
+    set(PG_FE_INCLUDE_DIRS
+        "${PG_SRC}/src/include"
+        "${PG_SRC}/src/include/port/win32"
+        "${PG_SRC}/src/include/port/win32_msvc"
+        "${PG_GEN_INC}")
+    set(PG_FE_DEFINES
+        FRONTEND
+        WIN32
+        WINDOWS
+        __WINDOWS__
+        __WIN32__
+        _CRT_SECURE_NO_DEPRECATE
+        _CRT_NONSTDC_NO_DEPRECATE)
+endif()
 
 # ---------------------------------------------------------------------------
 # pgport_shlib: src/port (meson src/port/meson.build, host_system == 'windows')
@@ -220,6 +237,16 @@ set(PG_PORT_SOURCES
     strerror.c
     tar.c
     user.c
+)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    # replace_funcs_neg: macOS has no explicit_bzero, which libpq calls
+    list(APPEND PG_PORT_SOURCES
+        explicit_bzero.c
+        # ARM64 uses the armv8 CRC instructions
+        pg_crc32c_armv8.c
+        pg_crc32c_sb8.c)
+else()
+    list(APPEND PG_PORT_SOURCES
     # windows
     dirmod.c
     kill.c
@@ -249,6 +276,7 @@ set(PG_PORT_SOURCES
     getopt_long.c
     getpeereid.c
     inet_aton.c
+    # libc fallbacks macOS gets from libSystem
     mkdtemp.c
     strlcat.c
     strlcpy.c
@@ -256,6 +284,7 @@ set(PG_PORT_SOURCES
     # replace_funcs_pos: runtime-checked SSE4.2 CRC32C (USE_SSE42_CRC32C_WITH_RUNTIME_CHECK)
     pg_crc32c_sse42_choose.c
     pg_crc32c_sb8.c)
+endif()
 
 set(PG_PORT_SRC_FILES "")
 foreach(_f IN LISTS PG_PORT_SOURCES)
@@ -264,8 +293,10 @@ endforeach()
 # pg_crc32c_sse42.c is built with cflags_crc in meson's non-MSVC branch. On
 # clang-cl the CRC32 intrinsics need the sse4.2 target feature enabled per unit,
 # so pass -msse4.2 to this one source (runtime CPUID check still selects it).
-list(APPEND PG_PORT_SRC_FILES "${PG_SRC}/src/port/pg_crc32c_sse42.c")
-set_source_files_properties("${PG_SRC}/src/port/pg_crc32c_sse42.c" PROPERTIES COMPILE_OPTIONS "-msse4.2")
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    list(APPEND PG_PORT_SRC_FILES "${PG_SRC}/src/port/pg_crc32c_sse42.c")
+    set_source_files_properties("${PG_SRC}/src/port/pg_crc32c_sse42.c" PROPERTIES COMPILE_OPTIONS "-msse4.2")
+endif()
 
 add_library(pgport_shlib STATIC ${PG_PORT_SRC_FILES})
 target_include_directories(pgport_shlib PRIVATE ${PG_FE_INCLUDE_DIRS})
@@ -368,8 +399,8 @@ set(PG_LIBPQ_SOURCES
     libpq-events.c
     pqexpbuffer.c
     # windows
-    pthread-win32.c
-    win32.c
+    $<$<STREQUAL:${CMAKE_SYSTEM_NAME},Windows>:pthread-win32.c>
+    $<$<STREQUAL:${CMAKE_SYSTEM_NAME},Windows>:win32.c>
     # ssl.found()
     fe-secure-common.c
     fe-secure-openssl.c)
@@ -391,7 +422,10 @@ target_link_libraries(libpq
         pgport_shlib
         OpenSSL::SSL
         OpenSSL::Crypto
-        pg_win_syslibs)
+)
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    target_link_libraries(libpq PUBLIC pg_win_syslibs)
+endif()
 add_dependencies(libpq pg_generated_headers)
 
 # Debug libs get a _d suffix (libpq_d.lib etc.) so the Debug (/MDd) and
@@ -399,6 +433,9 @@ add_dependencies(libpq pg_generated_headers)
 # prefix. Release names are unchanged (no OUTPUT_NAME is set on these targets).
 set_target_properties(libpq pgcommon_shlib pgport_shlib PROPERTIES
     DEBUG_POSTFIX "_d")
+if(NOT WIN32)
+    set_target_properties(libpq PROPERTIES OUTPUT_NAME pq)
+endif()
 
 # ---------------------------------------------------------------------------
 # Install: headers that find_package(PostgreSQL) and consumers need, and libs
