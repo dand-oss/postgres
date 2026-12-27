@@ -91,17 +91,13 @@ target_link_libraries(pg_win_syslibs INTERFACE
 # ---------------------------------------------------------------------------
 file(MAKE_DIRECTORY "${PG_GEN_INC}/utils" "${PG_GEN_COMMON}")
 
+# PostgreSQL 19 has no pg_config_ext.h: int64 comes from <stdint.h> (c.h).
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     # Checked-in values configure would probe on macOS (LP64); see the header.
     configure_file("${PG_SRC}/cmake/darwin/pg_config.h" "${PG_GEN_INC}/pg_config.h" @ONLY)
-    set(PG_INT64_TYPE "long int")
-    configure_file("${PG_SRC}/cmake/pg_config_ext.h.in" "${PG_GEN_INC}/pg_config_ext.h" @ONLY)
     configure_file("${PG_SRC}/src/include/port/darwin.h" "${PG_GEN_INC}/pg_config_os.h" COPYONLY)
 else()
     configure_file("${PG_SRC}/cmake/pg_config.h.in" "${PG_GEN_INC}/pg_config.h" @ONLY)
-
-    set(PG_INT64_TYPE "long long int")
-    configure_file("${PG_SRC}/cmake/pg_config_ext.h.in" "${PG_GEN_INC}/pg_config_ext.h" @ONLY)
 
     # pg_config_os.h is src/include/port/win32.h, copied as meson does.
     configure_file("${PG_SRC}/src/include/port/win32.h" "${PG_GEN_INC}/pg_config_os.h" COPYONLY)
@@ -128,7 +124,8 @@ add_custom_command(
             "${PG_SRC}/src/backend/utils/errcodes.txt"
     COMMENT "Generating errcodes.h")
 
-# kwlist_d.h (src/common/meson.build common_kwlist)
+# kwlist_d.h (src/common/meson.build common_kwlist; --extern adds the
+# PGDLLIMPORT declaration the 19 generator emits)
 add_custom_command(
     OUTPUT "${PG_GEN_COMMON}/kwlist_d.h"
     COMMAND "${PERL_EXECUTABLE}" -I "${PG_SRC}/src/tools"
@@ -223,6 +220,12 @@ set(PG_PORT_SOURCES
     noblock.c
     path.c
     pg_bitutils.c
+    pg_cpu_x86.c
+    pg_getopt_ctx.c
+    pg_localeconv_r.c
+    pg_numa.c
+    pg_popcount_aarch64.c
+    pg_popcount_x86.c
     pg_strong_random.c
     pgcheckdir.c
     pgmkdirp.c
@@ -236,15 +239,15 @@ set(PG_PORT_SOURCES
     snprintf.c
     strerror.c
     tar.c
-    user.c
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     # replace_funcs_neg: macOS has no explicit_bzero, which libpq calls
     list(APPEND PG_PORT_SOURCES
         explicit_bzero.c
-        # ARM64 uses the armv8 CRC instructions
+        # ARM64 uses the armv8 CRC instructions; the chooser owns the
+        # pg_comp_crc32c pointer (USE_ARMV8_CRC32C)
         pg_crc32c_armv8.c
-        pg_crc32c_sb8.c)
+        pg_crc32c_armv8_choose.c)
 else()
     list(APPEND PG_PORT_SOURCES
     # windows
@@ -280,9 +283,11 @@ else()
     mkdtemp.c
     strlcat.c
     strlcpy.c
+    strsep.c
     timingsafe_bcmp.c
-    # replace_funcs_pos: runtime-checked SSE4.2 CRC32C (USE_SSE42_CRC32C_WITH_RUNTIME_CHECK)
-    pg_crc32c_sse42_choose.c
+    # replace_funcs_pos: runtime-checked SSE4.2 CRC32C
+    # (USE_SSE42_CRC32C_WITH_RUNTIME_CHECK); the chooser is in pg_crc32c_sse42.c
+    pg_crc32c_sse42.c
     pg_crc32c_sb8.c)
 endif()
 
@@ -290,13 +295,6 @@ set(PG_PORT_SRC_FILES "")
 foreach(_f IN LISTS PG_PORT_SOURCES)
     list(APPEND PG_PORT_SRC_FILES "${PG_SRC}/src/port/${_f}")
 endforeach()
-# pg_crc32c_sse42.c is built with cflags_crc in meson's non-MSVC branch. On
-# clang-cl the CRC32 intrinsics need the sse4.2 target feature enabled per unit,
-# so pass -msse4.2 to this one source (runtime CPUID check still selects it).
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    list(APPEND PG_PORT_SRC_FILES "${PG_SRC}/src/port/pg_crc32c_sse42.c")
-    set_source_files_properties("${PG_SRC}/src/port/pg_crc32c_sse42.c" PROPERTIES COMPILE_OPTIONS "-msse4.2")
-endif()
 
 add_library(pgport_shlib STATIC ${PG_PORT_SRC_FILES})
 target_include_directories(pgport_shlib PRIVATE ${PG_FE_INCLUDE_DIRS})
@@ -320,6 +318,7 @@ set(PG_COMMON_SOURCES
     file_perm.c
     file_utils.c
     hashfn.c
+    instr_time.c
     ip.c
     jsonapi.c
     keywords.c
@@ -348,9 +347,8 @@ set(PG_COMMON_SOURCES
     # ssl.found()
     cryptohash_openssl.c
     hmac_openssl.c
-    protocol_openssl.c
-    # common_sources_frontend_shlib additions (logging.c is excluded for shlib)
-    fe_memutils.c
+    # common_sources_frontend_shlib additions (logging.c and fe_memutils.c
+    # are excluded for shlib: libpq must not exit() on allocation failure)
     restricted_token.c
     sprompt.c
     # common_sources_cflags: ryu and config_info (link_whole into pgcommon)
@@ -373,8 +371,11 @@ add_library(pgcommon_shlib STATIC ${PG_COMMON_SRC_FILES})
 target_include_directories(pgcommon_shlib PRIVATE
     ${PG_FE_INCLUDE_DIRS}
     "${PG_SRC}/src/common"
-    "${PG_GEN_COMMON}")
-target_compile_definitions(pgcommon_shlib PRIVATE ${PG_FE_DEFINES})
+    "${PG_GEN_COMMON}"
+    "${PG_SRC}/src/interfaces/libpq")
+# meson's _shlib variant: the JSON API reports out-of-memory through
+# PQExpBuffer instead of exiting
+target_compile_definitions(pgcommon_shlib PRIVATE ${PG_FE_DEFINES} JSONAPI_USE_PQEXPBUFFER)
 target_link_libraries(pgcommon_shlib PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 add_dependencies(pgcommon_shlib pg_generated_headers)
 
@@ -384,6 +385,7 @@ add_dependencies(pgport_shlib pg_generated_headers)
 # libpq (static): src/interfaces/libpq/meson.build libpq_sources
 # ---------------------------------------------------------------------------
 set(PG_LIBPQ_SOURCES
+    fe-auth-oauth.c
     fe-auth-scram.c
     fe-auth.c
     fe-cancel.c
@@ -445,7 +447,6 @@ install(FILES
     "${PG_SRC}/src/interfaces/libpq/libpq-events.h"
     "${PG_SRC}/src/include/postgres_ext.h"
     "${PG_GEN_INC}/pg_config.h"
-    "${PG_GEN_INC}/pg_config_ext.h"
     "${PG_GEN_INC}/pg_config_os.h"
     DESTINATION include)
 
