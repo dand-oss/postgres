@@ -4,6 +4,8 @@
 # Upstream sources are not modified. Generated files go to the build tree.
 # The source lists follow src/interfaces/libpq/meson.build, src/common/meson.build
 # and src/port/meson.build for host_system == 'windows' with OpenSSL enabled.
+# cmake/pg_sources.cmake holds them and fails configure when they drift from
+# those files.
 #
 # Produces (static, Debug/Release):
 #   libpq.lib            src/interfaces/libpq (incl. pthread-win32.c, win32.c, OpenSSL secure code)
@@ -211,155 +213,20 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# pgport_shlib: src/port (meson src/port/meson.build, host_system == 'windows')
+# Sources: cmake/pg_sources.cmake holds the lists next to a check that fails
+# configure when they drift from the upstream meson files
 # ---------------------------------------------------------------------------
-set(PG_PORT_SOURCES
-    bsearch_arg.c
-    chklocale.c
-    inet_net_ntop.c
-    noblock.c
-    path.c
-    pg_bitutils.c
-    pg_cpu_x86.c
-    pg_getopt_ctx.c
-    pg_localeconv_r.c
-    pg_numa.c
-    pg_popcount_aarch64.c
-    pg_popcount_x86.c
-    pg_strong_random.c
-    pgcheckdir.c
-    pgmkdirp.c
-    pgsleep.c
-    pgstrcasecmp.c
-    pgstrsignal.c
-    pqsignal.c
-    qsort.c
-    qsort_arg.c
-    quotes.c
-    snprintf.c
-    strerror.c
-    tar.c
-)
-if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    # replace_funcs_neg: macOS has no explicit_bzero, which libpq calls
-    list(APPEND PG_PORT_SOURCES
-        explicit_bzero.c
-        # ARM64 uses the armv8 CRC instructions; the chooser owns the
-        # pg_comp_crc32c pointer (USE_ARMV8_CRC32C)
-        pg_crc32c_armv8.c
-        pg_crc32c_armv8_choose.c)
-else()
-    list(APPEND PG_PORT_SOURCES
-    # windows
-    dirmod.c
-    kill.c
-    open.c
-    system.c
-    win32common.c
-    win32dlopen.c
-    win32env.c
-    win32error.c
-    win32fdatasync.c
-    win32fseek.c
-    win32gai_strerror.c
-    win32getrusage.c
-    win32link.c
-    win32ntdll.c
-    win32pread.c
-    win32pwrite.c
-    win32security.c
-    win32setlocale.c
-    win32stat.c
-    # cc.get_id() == 'msvc' (clang-cl uses the MSVC ABI and headers)
-    dirent.c
-    win32gettimeofday.c
-    # replace_funcs_neg: built because HAVE_* is undefined on MSVC
-    explicit_bzero.c
-    getopt.c
-    getopt_long.c
-    getpeereid.c
-    inet_aton.c
-    # libc fallbacks macOS gets from libSystem
-    mkdtemp.c
-    strlcat.c
-    strlcpy.c
-    strsep.c
-    timingsafe_bcmp.c
-    # replace_funcs_pos: runtime-checked SSE4.2 CRC32C
-    # (USE_SSE42_CRC32C_WITH_RUNTIME_CHECK); the chooser is in pg_crc32c_sse42.c
-    pg_crc32c_sse42.c
-    pg_crc32c_sb8.c)
-endif()
+include("${PG_SRC}/cmake/pg_sources.cmake")
 
-set(PG_PORT_SRC_FILES "")
-foreach(_f IN LISTS PG_PORT_SOURCES)
-    list(APPEND PG_PORT_SRC_FILES "${PG_SRC}/src/port/${_f}")
-endforeach()
-
+# ---------------------------------------------------------------------------
+# Targets: pgport_shlib (src/port), pgcommon_shlib (src/common) and libpq
+# (src/interfaces/libpq)
+# ---------------------------------------------------------------------------
 add_library(pgport_shlib STATIC ${PG_PORT_SRC_FILES})
 target_include_directories(pgport_shlib PRIVATE ${PG_FE_INCLUDE_DIRS})
 target_compile_definitions(pgport_shlib PRIVATE ${PG_FE_DEFINES})
 # meson: pgport objects depend on ssl (pg_strong_random.c, timingsafe_bcmp.c)
 target_link_libraries(pgport_shlib PRIVATE OpenSSL::SSL OpenSSL::Crypto)
-
-# ---------------------------------------------------------------------------
-# pgcommon_shlib: src/common (meson src/common/meson.build, frontend shlib variant)
-# ---------------------------------------------------------------------------
-set(PG_COMMON_SOURCES
-    archive.c
-    base64.c
-    binaryheap.c
-    blkreftable.c
-    checksum_helper.c
-    compression.c
-    controldata_utils.c
-    encnames.c
-    exec.c
-    file_perm.c
-    file_utils.c
-    hashfn.c
-    instr_time.c
-    ip.c
-    jsonapi.c
-    keywords.c
-    kwlookup.c
-    link-canary.c
-    md5_common.c
-    parse_manifest.c
-    percentrepl.c
-    pg_get_line.c
-    pg_lzcompress.c
-    pg_prng.c
-    pgfnames.c
-    psprintf.c
-    relpath.c
-    rmtree.c
-    saslprep.c
-    scram-common.c
-    string.c
-    stringinfo.c
-    unicode_case.c
-    unicode_category.c
-    unicode_norm.c
-    username.c
-    wait_error.c
-    wchar.c
-    # ssl.found()
-    cryptohash_openssl.c
-    hmac_openssl.c
-    # common_sources_frontend_shlib additions (logging.c and fe_memutils.c
-    # are excluded for shlib: libpq must not exit() on allocation failure)
-    restricted_token.c
-    sprompt.c
-    # common_sources_cflags: ryu and config_info (link_whole into pgcommon)
-    d2s.c
-    f2s.c
-    config_info.c)
-
-set(PG_COMMON_SRC_FILES "")
-foreach(_f IN LISTS PG_COMMON_SOURCES)
-    list(APPEND PG_COMMON_SRC_FILES "${PG_SRC}/src/common/${_f}")
-endforeach()
 
 # config_info.c takes its VAL_* strings from the meson configuration. Values
 # here are the MSVC-style equivalents; pg_config --configure output is not
@@ -380,37 +247,6 @@ target_link_libraries(pgcommon_shlib PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 add_dependencies(pgcommon_shlib pg_generated_headers)
 
 add_dependencies(pgport_shlib pg_generated_headers)
-
-# ---------------------------------------------------------------------------
-# libpq (static): src/interfaces/libpq/meson.build libpq_sources
-# ---------------------------------------------------------------------------
-set(PG_LIBPQ_SOURCES
-    fe-auth-oauth.c
-    fe-auth-scram.c
-    fe-auth.c
-    fe-cancel.c
-    fe-connect.c
-    fe-exec.c
-    fe-lobj.c
-    fe-misc.c
-    fe-print.c
-    fe-protocol3.c
-    fe-secure.c
-    fe-trace.c
-    legacy-pqsignal.c
-    libpq-events.c
-    pqexpbuffer.c
-    # windows
-    $<$<STREQUAL:${CMAKE_SYSTEM_NAME},Windows>:pthread-win32.c>
-    $<$<STREQUAL:${CMAKE_SYSTEM_NAME},Windows>:win32.c>
-    # ssl.found()
-    fe-secure-common.c
-    fe-secure-openssl.c)
-
-set(PG_LIBPQ_SRC_FILES "")
-foreach(_f IN LISTS PG_LIBPQ_SOURCES)
-    list(APPEND PG_LIBPQ_SRC_FILES "${PG_SRC}/src/interfaces/libpq/${_f}")
-endforeach()
 
 add_library(libpq STATIC ${PG_LIBPQ_SRC_FILES})
 target_include_directories(libpq PRIVATE
